@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Passive recon for a domain. Usage: ./passive_recon.sh <domain> [--no-http] [--out DIR]
+# Scope: passive and low-touch. Public data sources (CT logs, web archive), DNS lookups, and a
+# few plain GETs a visitor could make: home page, first-party JS, security.txt, response headers,
+# ports 80/443 liveness (httprobe) and a short fixed list of well-known paths. No wordlist
+# brute-forcing, other ports, fuzzing or logins. --no-http disables all requests to the target.
+# Subdomain sources (union, deduped; each reports its own status): crt.sh + certspotter
+# (certificate logs), assetfinder (non-certificate public sources), waybackurls (hosts seen in
+# the web archive), subfinder (optional, only if already installed).
+# Writes findings.txt (severity-tagged) plus raw evidence files. Never fails hard:
+# every step reports "NOT RUN" in status.txt if its data source is unreachable.
+set -u
+SD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; export PATH="$PATH:${RECON_BIN:-$HOME/.recon/bin}"
+D=""; HTTP=1; OUT=""
+while [ $# -gt 0 ]; do case "$1" in
+  --no-http) HTTP=0;; --out) OUT="$2"; shift;; *) D="$1";; esac; shift; done
+D=$(printf '%s' "$D" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*$##')
+[[ "$D" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "usage: $0 <domain> [--no-http] [--out DIR]"; exit 1; }
+OUT="${OUT:-recon_${D}}"; mkdir -p "$OUT"; cd "$OUT" || exit 1
+: > findings.txt; : > status.txt
+UA="recon-passive/1.0"; CURL="curl -s -m 12 -A $UA"
+add(){ echo "[$1] $2" >> findings.txt; }
+st(){ echo "$1: $2" >> status.txt; }
+
+# --- dependencies -----------------------------------------------------------
+need=""; command -v dig >/dev/null || need="$need dnsutils"; command -v jq >/dev/null || need="$need jq"
+if [ -n "$need" ]; then
+  (apt-get update -qq && apt-get install -y -qq $need) >/dev/null 2>&1 || \
+  (sudo apt-get update -qq && sudo apt-get install -y -qq $need) >/dev/null 2>&1
+fi
+command -v dnstwist >/dev/null || pip install -q --break-system-packages dnstwist >/dev/null 2>&1
+bash "$SD/install_tools.sh"   # assetfinder, waybackurls, httprobe, anew, gf
+command -v dig >/dev/null && HAVE_DIG=1 || { HAVE_DIG=0; st dns "NOT RUN (dig missing)"; }
+# connectivity probes: never report "missing" findings when the network is simply blocked
+if [ $HAVE_DIG = 1 ] && [ -z "$(dig +time=3 +tries=1 +short NS "$D")" ]; then
+  HAVE_DIG=0; st dns "NOT RUN (no DNS egress or domain has no NS); DNS/email/dnstwist checks skipped"; fi
+if [ $HTTP = 1 ] && [ "$($CURL -o /dev/null -w '%{http_code}' "https://$D")" = 000 ]; then
+  HTTP=0; st http "NOT RUN (no HTTPS egress to $D)"; fi
+command -v jq  >/dev/null && HAVE_JQ=1  || { HAVE_JQ=0;  st ct_parse "NOT RUN (jq missing)"; }
+
+# --- 1. subdomains (passive) -------------------------------------------------
+: > subs_raw.txt
+if [ $HAVE_JQ = 1 ]; then
+  for try in 1 2 3; do
+    $CURL "https://crt.sh/?q=%25.${D}&output=json" | jq -r '.[].name_value' 2>/dev/null >> subs_raw.txt && [ -s subs_raw.txt ] && break; sleep 3
+  done
+  [ -s subs_raw.txt ] && st crtsh OK || st crtsh "NOT RUN or empty (blocked/rate-limited)"
+  n=$(wc -l < subs_raw.txt)
+  $CURL "https://api.certspotter.com/v1/issuances?domain=${D}&include_subdomains=true&expand=dns_names" \
+    | jq -r '.[].dns_names[]?' 2>/dev/null >> subs_raw.txt
+  [ "$(wc -l < subs_raw.txt)" -gt "$n" ] && st certspotter OK || st certspotter "NOT RUN or empty"
+fi
+if command -v assetfinder >/dev/null; then
+  n=$(wc -l < subs_raw.txt); timeout 180 assetfinder --subs-only "$D" 2>/dev/null >> subs_raw.txt
+  [ "$(wc -l < subs_raw.txt)" -gt "$n" ] && st assetfinder OK || st assetfinder "NOT RUN or empty (sources unreachable)"
+else st assetfinder "NOT RUN (not installed)"; fi
+: > wayback_urls.txt
+if command -v waybackurls >/dev/null; then
+  echo "$D" | timeout 240 waybackurls 2>/dev/null > wayback_urls.txt
+  [ -s wayback_urls.txt ] && { awk -F/ '{print $3}' wayback_urls.txt | sed 's/:.*//' >> subs_raw.txt; st waybackurls OK; } || st waybackurls "NOT RUN or empty (archive unreachable or no captures)"
+else st waybackurls "NOT RUN (not installed)"; fi
+# optional extra coverage (API-key sources); skipped unless already installed
+if command -v subfinder >/dev/null; then
+  n=$(wc -l < subs_raw.txt); subfinder -silent -d "$D" 2>/dev/null >> subs_raw.txt
+  [ "$(wc -l < subs_raw.txt)" -gt "$n" ] && st subfinder OK || st subfinder "NOT RUN or empty"
+else st subfinder "SKIPPED (optional, not installed)"; fi
+tr 'A-Z' 'a-z' < subs_raw.txt | tr -d '\r' | sed 's/^\*\.//' | grep -E "(^|\.)${D//./\\.}\$" | sort -u > subs.txt
+echo "$D" >> subs.txt; sort -u -o subs.txt subs.txt
+NS=$(wc -l < subs.txt)
+if command -v anew >/dev/null; then
+  first=1; [ -f subs_known.txt ] && first=0
+  newhosts=$(anew subs_known.txt < subs.txt)
+  [ $first = 0 ] && [ -n "$newhosts" ] && echo "$newhosts" | while read -r h; do add INFO "New subdomain since last run: $h"; done
+fi
+[ "$NS" -le 1 ] && add INFO "Subdomain sources returned nothing (blocked or none public). Inventory incomplete."
+
+# --- 2. resolve + dangling/takeover -----------------------------------------
+resolve_one(){ h="$1"
+  c=$(dig +short CNAME "$h" | head -1 | sed 's/\.$//')
+  a=$(dig +short A "$h" | grep -E '^[0-9.]+$' | head -1)
+  rc=$(dig "$h" A +noall +comments | grep -o 'status: [A-Z]*' | head -1 | cut -d' ' -f2)
+  printf '%s\t%s\t%s\t%s\n' "$h" "${c:--}" "${a:--}" "${rc:--}"; }
+export -f resolve_one
+if [ $HAVE_DIG = 1 ]; then
+  xargs -P 10 -I{} bash -c 'resolve_one "$1"' _ {} < subs.txt | sort > resolve.tsv
+  # CNAME whose target does not resolve
+  awk -F'\t' '$2!="-" && $3=="-"{print $1"\t"$2}' resolve.tsv > dangling_candidates.tsv
+  PROV='s3[.-].*amazonaws\.com|cloudfront\.net|herokuapp\.com|herokudns\.com|github\.io|azurewebsites\.net|trafficmanager\.net|cloudapp\.(net|azure\.com)|blob\.core\.windows\.net|zendesk\.com|myshopify\.com|netlify\.app|vercel\.app|fastly\.net|readme\.io|ghost\.io|pantheonsite\.io|surge\.sh|bitbucket\.io|wpengine\.com|unbouncepages\.com|helpscoutdocs\.com|statuspage\.io|cargocollective\.com'
+  FP='NoSuchBucket|specified bucket does not exist|There isn.t a GitHub Pages site|No such app|Repository not found|404 Web Site not found|Do you want to register|Sorry, this shop is currently unavailable|Fastly error: unknown domain|project not found'
+  while IFS=$'\t' read -r h c; do
+    if echo "$c" | grep -Eq "$PROV"; then add HIGH "Dangling CNAME to takeover-prone provider: $h -> $c (target does not resolve)"
+    else add MED "Dangling CNAME: $h -> $c (target does not resolve; remove record)"; fi
+  done < dangling_candidates.tsv
+  # CNAME to takeover-prone provider that still resolves: fingerprint check
+  if [ $HTTP = 1 ]; then
+    awk -F'\t' '$2!="-" && $3!="-"{print $1"\t"$2}' resolve.tsv | grep -E "$PROV" | while IFS=$'\t' read -r h c; do
+      body=$($CURL -L "https://$h" 2>/dev/null; $CURL -L "http://$h" 2>/dev/null)
+      echo "$body" | grep -Eqi "$FP" && add HIGH "Takeover fingerprint on $h -> $c"
+    done
+  fi
+  st resolve OK
+fi
+
+# --- 3. email / DNS ----------------------------------------------------------
+if [ $HAVE_DIG = 1 ]; then
+  { echo "== NS"; dig +short NS "$D"; echo "== MX"; dig +short MX "$D"; echo "== TXT"; dig +short TXT "$D"
+    echo "== DMARC"; dig +short TXT "_dmarc.$D"; echo "== MTA-STS"; dig +short TXT "_mta-sts.$D"
+    echo "== TLS-RPT"; dig +short TXT "_smtp._tls.$D"; echo "== CAA"; dig +short CAA "$D"; echo "== DS"; dig +short DS "$D"; } > email_dns.txt
+  MX=$(dig +short MX "$D")
+  SPF=$(dig +short TXT "$D" | tr -d '"' | grep -i '^v=spf1')
+  DM=$(dig +short TXT "_dmarc.$D" | tr -d '"' | grep -i '^v=DMARC1')
+  if [ -n "$MX" ] || [ -n "$SPF" ]; then
+    [ -z "$SPF" ] && add MED "No SPF record" || {
+      echo "$SPF" | grep -Eq '\+all|\?all' && add HIGH "SPF too permissive: $SPF"
+      echo "$SPF" | grep -q '~all' && add LOW "SPF uses softfail (~all); consider -all"
+      echo "$SPF" | grep -q -- '-all' || echo "$SPF" | grep -q '~all' || add MED "SPF has no -all/~all terminator"
+      [ "$(echo "$SPF" | grep -o 'include:' | wc -l)" -gt 8 ] && add LOW "SPF has many includes; may exceed 10 DNS-lookup limit"; }
+    if [ -z "$DM" ]; then add MED "No DMARC record"
+    else p=$(echo "$DM" | grep -oi 'p=[a-z]*' | head -1 | cut -d= -f2 | tr 'A-Z' 'a-z')
+      [ "$p" = none ] && add MED "DMARC policy is p=none (monitor only); move to quarantine/reject"
+      [ "$p" = quarantine ] && add LOW "DMARC p=quarantine; consider p=reject"
+      echo "$DM" | grep -qi 'rua=' || add LOW "DMARC has no rua= reporting address"; fi
+    sel=""; for s in default google selector1 selector2 k1 k2 s1 s2 mail dkim smtp mandrill; do
+      [ -n "$(dig +short TXT "$s._domainkey.$D")" ] && sel="$sel $s"; done
+    [ -z "$sel" ] && add INFO "No DKIM found on common selectors (custom selectors may exist)" || echo "DKIM selectors:$sel" >> email_dns.txt
+    [ -z "$(dig +short TXT "_mta-sts.$D")" ] && add LOW "No MTA-STS policy"
+  fi
+  [ -z "$(dig +short CAA "$D")" ] && add LOW "No CAA record (any CA may issue certificates)"
+  [ -z "$(dig +short DS "$D")" ] && add LOW "DNSSEC not enabled (no DS record)"
+  st email_dns OK
+fi
+
+# --- 4. live hosts, headers, well-known paths ---------------------------------
+if [ $HTTP = 1 ]; then
+  mkdir -p headers
+  : > live_hosts.txt
+  if command -v httprobe >/dev/null; then
+    httprobe -c 20 -t 6000 < subs.txt 2>/dev/null | sort -u > live_urls.txt
+    sed -E 's#^https?://##; s#:.*$##' live_urls.txt | sort -u > live_hosts.txt
+    [ -s live_hosts.txt ] && st httprobe OK || st httprobe "NOT RUN or empty (no live hosts reachable)"
+  else st httprobe "NOT RUN (not installed)"; fi
+  { echo "$D"; echo "www.$D"; cat live_hosts.txt; awk -F'\t' '$3!="-"{print $1}' resolve.tsv 2>/dev/null; } | sort -u | head -25 | while read -r h; do
+    $CURL -I -L --max-redirs 3 "https://$h" > "headers/$h.txt" 2>/dev/null
+    [ -s "headers/$h.txt" ] || { rm -f "headers/$h.txt"; continue; }
+    hd=$(tr 'A-Z' 'a-z' < "headers/$h.txt")
+    echo "$hd" | grep -q '^strict-transport-security' || add MED "$h: missing HSTS"
+    echo "$hd" | grep -q '^content-security-policy' || add LOW "$h: missing Content-Security-Policy"
+    echo "$hd" | grep -q '^x-content-type-options' || add LOW "$h: missing X-Content-Type-Options"
+    echo "$hd" | grep -Eq '^x-frame-options|frame-ancestors' || add LOW "$h: no clickjacking protection (X-Frame-Options / frame-ancestors)"
+    echo "$hd" | grep -q '^referrer-policy' || add INFO "$h: missing Referrer-Policy"
+    echo "$hd" | grep -q '^access-control-allow-origin: \*' && add LOW "$h: CORS allows any origin (*); verify no credentialed data"
+    echo "$hd" | grep '^set-cookie' | grep -qiv 'secure' && add MED "$h: cookie without Secure flag"
+    echo "$hd" | grep '^set-cookie' | grep -qiv 'httponly' && add LOW "$h: cookie without HttpOnly (fine if JS must read it)"
+  done
+  $CURL "https://$D/.well-known/security.txt" > security_txt.txt
+  grep -qi 'contact:' security_txt.txt || { add LOW "No valid /.well-known/security.txt"; : > security_txt.txt; }
+  for path in .git/HEAD .env server-status actuator/health swagger.json openapi.json api-docs; do
+    code=$($CURL -o /dev/null -w '%{http_code}' "https://$D/$path")
+    case "$path:$code" in .git/HEAD:200|.env:200) add HIGH "https://$D/$path is publicly reachable (HTTP 200)";;
+      *:200) add INFO "https://$D/$path returns 200; confirm it is meant to be public";; esac
+  done
+  bash "$SD/scan_js.sh" "$D" >> findings.txt 2>/dev/null
+  st http OK
+else grep -q "^http" status.txt || st http "SKIPPED (--no-http)"; fi
+
+# --- 4b. archived URLs (waybackurls) ----------------------------------------
+[ -s wayback_urls.txt ] && VERIFY=$HTTP bash "$SD/analyze_wayback.sh" wayback_urls.txt "$D" >> findings.txt 2>/dev/null
+
+# --- 5. lookalike domains ----------------------------------------------------
+if [ $HAVE_DIG = 1 ] && command -v dnstwist >/dev/null; then
+  timeout 240 dnstwist --registered "$D" --format list 2>/dev/null > lookalikes.txt
+  c=$(grep -v "^$D\$" lookalikes.txt 2>/dev/null | grep -c .); [ "${c:-0}" -gt 0 ] && add INFO "$c registered lookalike domains (see lookalikes.txt); review for phishing"
+  st dnstwist OK
+else st dnstwist "NOT RUN (needs DNS egress and dnstwist)"; fi
+
+# --- summary -----------------------------------------------------------------
+sort -u -o findings.txt findings.txt
+{ for s in HIGH MED LOW INFO; do echo "$s: $(grep -c "^\[$s\]" findings.txt)"; done; } > counts.txt
+echo "== $D: $NS hosts; $(tr '\n' ' ' < counts.txt)"; echo "-- status"; cat status.txt; echo "-- findings"; cat findings.txt
+echo "Output dir: $(pwd)"
