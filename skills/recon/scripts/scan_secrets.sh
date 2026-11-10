@@ -2,8 +2,10 @@
 # Usage: scan_secrets.sh <dir>   Prints severity-tagged findings with values redacted.
 dir="${1:-.}"; SD="$(cd "$(dirname "$0")" && pwd)"; PAT="$SD/patterns/secrets.json"
 # gf reads patterns from the passwd-entry home, not $HOME
-GH="$(getent passwd "$(id -u)" | cut -d: -f6)"; mkdir -p "$GH/.gf"; cp "$PAT" "$GH/.gf/secrets.json" 2>/dev/null
-if command -v gf >/dev/null; then
+# (getent does not exist on macOS: fall back to $HOME, and use grep unless gf actually has the pattern)
+GH="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"; GH="${GH:-$HOME}"
+mkdir -p "$GH/.gf" 2>/dev/null; cp "$PAT" "$GH/.gf/secrets.json" 2>/dev/null
+if command -v gf >/dev/null && gf -list 2>/dev/null | grep -qx secrets; then
   hits=$(find "$dir" -type f | while read -r f; do gf secrets "$f" </dev/null 2>/dev/null; done)
 else
   rx=$(jq -r '.patterns|join("|")' "$PAT" 2>/dev/null); hits=$([ -n "$rx" ] && grep -rHnoE "$rx" "$dir" 2>/dev/null)

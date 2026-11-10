@@ -4,18 +4,23 @@
 # few plain GETs a visitor could make: home page, first-party JS, security.txt, response headers,
 # ports 80/443 liveness (httprobe) and a short fixed list of well-known paths. No wordlist
 # brute-forcing, other ports, fuzzing or logins. --no-http disables all requests to the target.
+# --browser: if the home page serves a bot challenge, repeat the page/JS/security.txt/well-known
+# GETs from a visible Chrome window via scripts/browser_fetch.js (needs node + Playwright).
 # Subdomain sources (union, deduped; each reports its own status): crt.sh + certspotter
 # (certificate logs), assetfinder (non-certificate public sources), waybackurls (hosts seen in
 # the web archive), subfinder (optional, only if already installed).
+# Lookalikes: dnstwist if installed, else scripts/lookalikes_fallback.sh (smaller built-in generator).
+# Company/person names are not accepted here: run scripts/discover_domains.sh first.
 # Writes findings.txt (severity-tagged) plus raw evidence files. Never fails hard:
 # every step reports "NOT RUN" in status.txt if its data source is unreachable.
 set -u
 SD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; export PATH="$PATH:${RECON_BIN:-$HOME/.recon/bin}"
-D=""; HTTP=1; OUT=""
+D=""; HTTP=1; OUT=""; BROWSER=0
 while [ $# -gt 0 ]; do case "$1" in
-  --no-http) HTTP=0;; --out) OUT="$2"; shift;; *) D="$1";; esac; shift; done
+  --no-http) HTTP=0;; --browser) BROWSER=1;; --out) OUT="$2"; shift;; *) D="$1";; esac; shift; done
 D=$(printf '%s' "$D" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*$##')
-[[ "$D" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "usage: $0 <domain> [--no-http] [--out DIR]"; exit 1; }
+[[ "$D" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "usage: $0 <domain> [--no-http] [--browser] [--out DIR]"
+  echo "Not a domain? For a company or person name, find its domains first: $SD/discover_domains.sh \"<name>\" [--person]"; exit 1; }
 OUT="${OUT:-recon_${D}}"; mkdir -p "$OUT"; cd "$OUT" || exit 1
 : > findings.txt; : > status.txt
 UA="recon-passive/1.0"; CURL="curl -s -m 12 -A $UA"
@@ -28,12 +33,11 @@ if [ -n "$need" ]; then
   (apt-get update -qq && apt-get install -y -qq $need) >/dev/null 2>&1 || \
   (sudo apt-get update -qq && sudo apt-get install -y -qq $need) >/dev/null 2>&1
 fi
-command -v dnstwist >/dev/null || pip install -q --break-system-packages dnstwist >/dev/null 2>&1
 bash "$SD/install_tools.sh"   # assetfinder, waybackurls, httprobe, anew, gf
 command -v dig >/dev/null && HAVE_DIG=1 || { HAVE_DIG=0; st dns "NOT RUN (dig missing)"; }
 # connectivity probes: never report "missing" findings when the network is simply blocked
 if [ $HAVE_DIG = 1 ] && [ -z "$(dig +time=3 +tries=1 +short NS "$D")" ]; then
-  HAVE_DIG=0; st dns "NOT RUN (no DNS egress or domain has no NS); DNS/email/dnstwist checks skipped"; fi
+  HAVE_DIG=0; st dns "NOT RUN (no DNS egress or domain has no NS); DNS/email/lookalike checks skipped"; fi
 if [ $HTTP = 1 ] && [ "$($CURL -o /dev/null -w '%{http_code}' "https://$D")" = 000 ]; then
   HTTP=0; st http "NOT RUN (no HTTPS egress to $D)"; fi
 command -v jq  >/dev/null && HAVE_JQ=1  || { HAVE_JQ=0;  st ct_parse "NOT RUN (jq missing)"; }
@@ -143,6 +147,8 @@ if [ $HTTP = 1 ]; then
     $CURL -I -L --max-redirs 3 "https://$h" > "headers/$h.txt" 2>/dev/null
     [ -s "headers/$h.txt" ] || { rm -f "headers/$h.txt"; continue; }
     hd=$(tr 'A-Z' 'a-z' < "headers/$h.txt")
+    # A bot-challenge page has its own (strict) headers; checking them says nothing about the app.
+    echo "$hd" | grep -q '^cf-mitigated: challenge' && { add INFO "$h: served a bot challenge; header checks skipped (headers belong to the challenge page)"; continue; }
     echo "$hd" | grep -q '^strict-transport-security' || add MED "$h: missing HSTS"
     echo "$hd" | grep -q '^content-security-policy' || add LOW "$h: missing Content-Security-Policy"
     echo "$hd" | grep -q '^x-content-type-options' || add LOW "$h: missing X-Content-Type-Options"
@@ -152,14 +158,30 @@ if [ $HTTP = 1 ]; then
     echo "$hd" | grep '^set-cookie' | grep -qiv 'secure' && add MED "$h: cookie without Secure flag"
     echo "$hd" | grep '^set-cookie' | grep -qiv 'httponly' && add LOW "$h: cookie without HttpOnly (fine if JS must read it)"
   done
-  $CURL "https://$D/.well-known/security.txt" > security_txt.txt
-  grep -qi 'contact:' security_txt.txt || { add LOW "No valid /.well-known/security.txt"; : > security_txt.txt; }
-  for path in .git/HEAD .env server-status actuator/health swagger.json openapi.json api-docs; do
-    code=$($CURL -o /dev/null -w '%{http_code}' "https://$D/$path")
-    case "$path:$code" in .git/HEAD:200|.env:200) add HIGH "https://$D/$path is publicly reachable (HTTP 200)";;
-      *:200) add INFO "https://$D/$path returns 200; confirm it is meant to be public";; esac
-  done
-  bash "$SD/scan_js.sh" "$D" >> findings.txt 2>/dev/null
+  # Bot challenge on the home page (e.g. Cloudflare managed challenge) blocks every check below:
+  # curl would record the challenge page and report false "missing"/"clean" results.
+  CHL=0; hb=$($CURL -L --max-redirs 3 -D - -o chl_body.tmp "https://$D/" | tr 'A-Z' 'a-z')
+  echo "$hb" | grep -q '^cf-mitigated: challenge' && CHL=1
+  grep -qiE '<title>(just a moment|attention required|access denied)' chl_body.tmp 2>/dev/null && CHL=1
+  rm -f chl_body.tmp
+  if [ $CHL = 0 ]; then
+    $CURL -L --max-redirs 3 "https://$D/.well-known/security.txt" > security_txt.txt
+    grep -qi 'contact:' security_txt.txt || { add LOW "No valid /.well-known/security.txt"; : > security_txt.txt; }
+    for path in .git/HEAD .env server-status actuator/health swagger.json openapi.json api-docs; do
+      code=$($CURL -L --max-redirs 3 -o /dev/null -w '%{http_code}' "https://$D/$path")
+      case "$path:$code" in .git/HEAD:200|.env:200) add HIGH "https://$D/$path is publicly reachable (HTTP 200)";;
+        *:200) add INFO "https://$D/$path returns 200; confirm it is meant to be public";; esac
+    done
+    bash "$SD/scan_js.sh" "$D" >> findings.txt 2>/dev/null
+  elif [ $BROWSER = 1 ] && command -v node >/dev/null; then
+    st bot_challenge "home page challenged curl; using headed-browser fallback"
+    node "$SD/browser_fetch.js" "$D" >> findings.txt 2>/dev/null
+    cat browser_status.txt >> status.txt 2>/dev/null
+    [ -s js_map.txt ] && bash "$SD/scan_secrets.sh" js >> findings.txt 2>/dev/null
+  else
+    st bot_challenge "home page challenged curl"
+    for s in security_txt well_known_paths js_scan; do st $s "NOT RUN (bot challenge; rerun with --browser)"; done
+  fi
   st http OK
 else grep -q "^http" status.txt || st http "SKIPPED (--no-http)"; fi
 
@@ -167,11 +189,33 @@ else grep -q "^http" status.txt || st http "SKIPPED (--no-http)"; fi
 [ -s wayback_urls.txt ] && VERIFY=$HTTP bash "$SD/analyze_wayback.sh" wayback_urls.txt "$D" >> findings.txt 2>/dev/null
 
 # --- 5. lookalike domains ----------------------------------------------------
-if [ $HAVE_DIG = 1 ] && command -v dnstwist >/dev/null; then
-  timeout 240 dnstwist --registered "$D" --format list 2>/dev/null > lookalikes.txt
-  c=$(grep -v "^$D\$" lookalikes.txt 2>/dev/null | grep -c .); [ "${c:-0}" -gt 0 ] && add INFO "$c registered lookalike domains (see lookalikes.txt); review for phishing"
-  st dnstwist OK
-else st dnstwist "NOT RUN (needs DNS egress and dnstwist)"; fi
+# dnstwist when installed (full permutation engine); otherwise the smaller built-in generator.
+# lookalikes.tsv: domain, fuzzer, A, MX, NS. Not installed automatically.
+if [ $HAVE_DIG = 1 ]; then
+  if command -v dnstwist >/dev/null && [ $HAVE_JQ = 1 ]; then
+    LK="dnstwist $(dnstwist --help 2>&1 | head -1 | awk '{print $2}')"
+    # dnstwist swaps TLDs only from a file; give it the common ones
+    printf '%s\n' com net org io co app ai dev xyz info biz me us cc tv gg shop online site store top live pro > lk_tlds.txt
+    timeout 300 dnstwist --registered --tld lk_tlds.txt --format json "$D" 2>/dev/null > lookalikes.json
+    if jq -e 'type == "array"' lookalikes.json >/dev/null 2>&1; then
+      jq -r 'def j: (. // []) | map(select(. != "")) | if length == 0 then "-" else join(",") end;
+      .[] | select(.fuzzer != "*original") | [.domain, .fuzzer, (.dns_a|j), (.dns_mx|j), (.dns_ns|j)] | @tsv' \
+        lookalikes.json | sort > lookalikes.tsv; st lookalikes "OK ($LK)"
+    else st lookalikes "NOT RUN ($LK failed or timed out)"; : > lookalikes.tsv; fi
+  else
+    LK="built-in generator; dnstwist not installed, reduced coverage"
+    bash "$SD/lookalikes_fallback.sh" "$D" > lookalikes.tsv; st lookalikes "OK ($LK)"
+  fi
+  cut -f1 lookalikes.tsv > lookalikes.txt
+  c=$(grep -c . lookalikes.txt); m=$(awk -F'\t' '$4!="-"' lookalikes.tsv | grep -c .)
+  [ "$c" -gt 0 ] && add INFO "$c registered lookalike domains ($LK; see lookalikes.tsv); review for phishing"
+  [ "$m" -gt 0 ] && add LOW "$m lookalike domains have MX records (can send/receive mail as a near-identical address); see lookalikes.tsv"
+  if command -v anew >/dev/null; then
+    first=1; [ -f lookalikes_known.txt ] && first=0
+    newlk=$(anew lookalikes_known.txt < lookalikes.txt)
+    [ $first = 0 ] && [ -n "$newlk" ] && echo "$newlk" | while read -r h; do add INFO "New registered lookalike since last run: $h"; done
+  fi
+else st lookalikes "NOT RUN (needs DNS egress)"; fi
 
 # --- summary -----------------------------------------------------------------
 sort -u -o findings.txt findings.txt

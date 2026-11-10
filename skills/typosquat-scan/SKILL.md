@@ -21,6 +21,16 @@ Scripts do I/O, the LLM does judgment. State lives in `./<domain>-typosquat-memo
 
 3. **Generate the rest.** Every applicable technique, skipping names already in memory. Prefer breadth across techniques over exhausting one.
 
+   If `command -v dnstwist` succeeds, also run it as a generator and add its output alongside your own candidates. Use `--format list` only: it prints permutations without DNS. Every other format (`cli`, `json`, `csv`, `-r`) resolves each name at 12 threads, which saturates the resolver (see Caveats); resolution stays in step 5. Run one fuzzer at a time so each row keeps its provenance as technique `dnstwist:<fuzzer>`:
+
+   ```bash
+   for f in addition bitsquatting cyrillic homoglyph hyphenation insertion omission plural repetition replacement subdomain transposition various vowel-swap; do
+     dnstwist --format list --fuzzers "$f" amazon.com | sed "s/\$/ dnstwist:$f/"
+   done | grep -v -e '^amazon\.com ' -e 'xn--' | sort -u -k1,1
+   ```
+
+   The `xn--` filter drops IDN output (about 90% of it, almost all from `homoglyph`), consistent with the ASCII-only scope below; remove it only when the user asks for IDN coverage. Add `--tld <file>` (brand-semantic TLDs, enables `tld-swap`) and `--dictionary <file>` (vertical combosquat keywords, enables `dictionary`) built from the patterns doc, and add those fuzzer names to the loop. An unknown fuzzer name makes dnstwist exit 2 and print the valid list; adjust the loop to match. dnstwist does not replace your own generation: it has no seed expansion, campaign vocabulary, or doppelganger judgment.
+
 4. **Write the memory file.** Keep existing rows verbatim; add new ones as `{"candidate": "<fqdn>", "technique": "<name>"}` with no `status` or `last_checked`. An empty `last_checked` is what marks a row pending.
 
 5. **Resolve and probe.** Keep `-workers` low and confirm the run ends with `errors=0`; if not, re-run at lower concurrency.
@@ -62,7 +72,7 @@ go run scripts/typosquat_scan.go -quiet -max-candidates 0 amazon.com   # newly r
 node scripts/browser_verify.js amazon.com --quiet                      # actionable content
 ```
 
-Requirements: Go (stdlib-only; `go build -o scripts/typosquat_scan scripts/typosquat_scan.go` once for repeated use) and `playwright` with a Chromium build. If `require('playwright')` fails, run `npm i playwright` anywhere and pass `NODE_PATH=<dir>/node_modules`. Without Go you can resolve candidates with `dig`, but persistence and stale-recheck logic are lost.
+Requirements: Go (stdlib-only; `go build -o scripts/typosquat_scan scripts/typosquat_scan.go` once for repeated use) and `playwright` with a Chromium build. If `require('playwright')` fails, run `npm i playwright` anywhere and pass `NODE_PATH=<dir>/node_modules`. Without Go you can resolve candidates with `dig`, but persistence and stale-recheck logic are lost. Optional: `dnstwist` as an extra generator in step 3; skip that part silently when it is not on PATH.
 
 ## Memory file fields
 
