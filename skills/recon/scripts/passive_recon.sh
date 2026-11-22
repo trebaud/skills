@@ -8,9 +8,12 @@
 # GETs from a visible Chrome window via scripts/browser_fetch.js (needs node + Playwright).
 # Subdomain sources (union, deduped; each reports its own status): crt.sh + certspotter
 # (certificate logs), assetfinder (non-certificate public sources), waybackurls (hosts seen in
-# the web archive), subfinder (optional, only if already installed).
+# the web archive), subfinder (optional, only if already installed), VirusTotal (optional, VT_API_KEY).
+# Third-party intel (no packets to the target): Shodan InternetDB per resolved IP (ports, CVEs),
+# HIBP breaches of the domain's own service, Hunter email pattern/count (optional, HUNTER_API_KEY).
+# Home-page tracking IDs (GTM/GA/AdSense) go to tracking_ids.txt for sister-site discovery.
 # Lookalikes: dnstwist if installed, else scripts/lookalikes_fallback.sh (smaller built-in generator).
-# Company/person names are not accepted here: run scripts/discover_domains.sh first.
+# Company/person names are not accepted here: run scripts/discover_domains.sh first (emails: email_check.sh, handles: username_check.sh).
 # Writes findings.txt (severity-tagged) plus raw evidence files. Never fails hard:
 # every step reports "NOT RUN" in status.txt if its data source is unreachable.
 set -u
@@ -20,7 +23,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --no-http) HTTP=0;; --browser) BROWSER=1;; --out) OUT="$2"; shift;; *) D="$1";; esac; shift; done
 D=$(printf '%s' "$D" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*$##')
 [[ "$D" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "usage: $0 <domain> [--no-http] [--browser] [--out DIR]"
-  echo "Not a domain? For a company or person name, find its domains first: $SD/discover_domains.sh \"<name>\" [--person]"; exit 1; }
+  echo "Not a domain? Company or person name: $SD/discover_domains.sh \"<name>\" [--person] first."
+  echo "Email: $SD/email_check.sh <email>. Username: $SD/username_check.sh <handle>"; exit 1; }
 OUT="${OUT:-recon_${D}}"; mkdir -p "$OUT"; cd "$OUT" || exit 1
 : > findings.txt; : > status.txt
 UA="recon-passive/1.0"; CURL="curl -s -m 12 -A $UA"
@@ -68,6 +72,12 @@ if command -v subfinder >/dev/null; then
   n=$(wc -l < subs_raw.txt); subfinder -silent -d "$D" 2>/dev/null >> subs_raw.txt
   [ "$(wc -l < subs_raw.txt)" -gt "$n" ] && st subfinder OK || st subfinder "NOT RUN or empty"
 else st subfinder "SKIPPED (optional, not installed)"; fi
+if [ -n "${VT_API_KEY:-}" ] && [ $HAVE_JQ = 1 ]; then
+  n=$(wc -l < subs_raw.txt)
+  $CURL -H "x-apikey: $VT_API_KEY" "https://www.virustotal.com/api/v3/domains/$D/subdomains?limit=40" \
+    | jq -r '.data[]?.id' 2>/dev/null >> subs_raw.txt
+  [ "$(wc -l < subs_raw.txt)" -gt "$n" ] && st virustotal "OK (first 40 only)" || st virustotal "NOT RUN or empty"
+else st virustotal "SKIPPED (optional, set VT_API_KEY)"; fi
 tr 'A-Z' 'a-z' < subs_raw.txt | tr -d '\r' | sed 's/^\*\.//' | grep -E "(^|\.)${D//./\\.}\$" | sort -u > subs.txt
 echo "$D" >> subs.txt; sort -u -o subs.txt subs.txt
 NS=$(wc -l < subs.txt)
@@ -103,6 +113,46 @@ if [ $HAVE_DIG = 1 ]; then
     done
   fi
   st resolve OK
+fi
+
+# --- 2b. third-party intel (queries public datasets; nothing is sent to the target) ---
+PRIV='^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)'
+if [ $HAVE_JQ = 1 ] && [ -s resolve.tsv ]; then
+  awk -F'\t' '$3!="-"{print $3"\t"$1}' resolve.tsv | grep -E "$PRIV" | while IFS=$'\t' read -r ip h; do
+    add LOW "$h resolves to private address $ip in public DNS (leaks internal addressing)"; done
+  # one row per public IP with up to 3 of its hosts
+  awk -F'\t' '$3!="-"{print $3"\t"$1}' resolve.tsv | grep -Ev "$PRIV" | sort \
+    | awk -F'\t' '{if (c[$1]++ < 3) h[$1] = h[$1] ? h[$1] "," $2 : $2} END {for (i in h) print i "\t" h[i]}' | head -60 > ips.tsv
+  : > internetdb.tsv; ok=0
+  while IFS=$'\t' read -r ip hosts; do
+    j=$($CURL "https://internetdb.shodan.io/$ip")
+    printf '%s' "$j" | jq -e '.ip' >/dev/null 2>&1 || continue   # no data: {"detail": "No information available"}
+    ok=1
+    ports=$(printf '%s' "$j" | jq -r '.ports | map(tostring) | join(",")'); vulns=$(printf '%s' "$j" | jq -r '.vulns | join(",")')
+    cdn=$(printf '%s' "$j" | jq -r '(.tags + .cpes) | join(" ")' | grep -Eio 'cdn|cloudflare|akamai|fastly|cloudfront' | head -1)
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ip" "$hosts" "${ports:--}" "${vulns:--}" "${cdn:--}" >> internetdb.tsv
+    [ -n "$cdn" ] && continue   # CDN edge ports and banners describe the CDN, not the origin
+    risky=$(printf '%s' "$ports" | tr ',' '\n' | grep -xE '21|23|445|1433|1521|2375|3306|3389|5432|5900|5984|6379|9200|11211|27017' | paste -sd, -)
+    [ -n "$risky" ] && add MED "$ip ($hosts): Shodan InternetDB lists admin/database ports $risky open (third-party data, may be stale); confirm and firewall"
+    [ -n "$vulns" ] && add MED "$ip ($hosts): Shodan InternetDB lists $(printf '%s' "$vulns" | tr ',' '\n' | grep -c .) CVEs inferred from banners ($(printf '%s' "$vulns" | cut -d, -f1-4)); unverified, check versions"
+  done < ips.tsv
+  [ $ok = 1 ] && st internetdb OK || st internetdb "NOT RUN or empty (unreachable or no data for these IPs)"
+fi
+if [ $HAVE_JQ = 1 ]; then
+  hb=$($CURL "https://haveibeenpwned.com/api/v3/breaches?domain=$D")
+  if printf '%s' "$hb" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    printf '%s' "$hb" | jq -r '.[] | "[INFO] Breach of this domain'"'"'s own service listed on HIBP: \(.Title) (\(.BreachDate), \(.PwnCount) accounts; data: \(.DataClasses | join(", ")))"' >> findings.txt
+    st hibp_domain OK
+  else st hibp_domain "NOT RUN (HIBP unreachable)"; fi
+  if [ -n "${HUNTER_API_KEY:-}" ]; then
+    hj=$($CURL "https://api.hunter.io/v2/domain-search?domain=$D&limit=10&api_key=$HUNTER_API_KEY")
+    if printf '%s' "$hj" | jq -e '.data' >/dev/null 2>&1; then
+      printf '%s' "$hj" | jq -r '"pattern: \(.data.pattern // "-")", "indexed_addresses: \(.meta.results // 0)", "accept_all: \(.data.accept_all // "-")",
+        "departments (first page): \(.data.emails | group_by(.department // "unknown") | map("\(.[0].department // "unknown")=\(length)") | join(", "))"' > email_exposure.txt
+      add INFO "Hunter indexes $(printf '%s' "$hj" | jq -r '.meta.results // 0') addresses at $D (pattern: $(printf '%s' "$hj" | jq -r '.data.pattern // "unknown"')); this is the public phishing target list (email_exposure.txt)"
+      st hunter OK
+    else st hunter "NOT RUN ($(printf '%s' "$hj" | jq -r '.errors[0].details // "unreachable"' 2>/dev/null))"; fi
+  else st hunter "SKIPPED (optional, set HUNTER_API_KEY)"; fi
 fi
 
 # --- 3. email / DNS ----------------------------------------------------------
@@ -163,6 +213,12 @@ if [ $HTTP = 1 ]; then
   CHL=0; hb=$($CURL -L --max-redirs 3 -D - -o chl_body.tmp "https://$D/" | tr 'A-Z' 'a-z')
   echo "$hb" | grep -q '^cf-mitigated: challenge' && CHL=1
   grep -qiE '<title>(just a moment|attention required|access denied)' chl_body.tmp 2>/dev/null && CHL=1
+  # analytics/ad IDs are shared across a company's sites: search them to find sister domains
+  if [ $CHL = 0 ]; then
+    grep -oE "[\"'=/ (](GTM-[A-Z0-9]{4,9}|G-[A-Z0-9]{8,12}|UA-[0-9]{4,10}-[0-9]{1,4}|ca-pub-[0-9]{10,20})[\"'&) ]" chl_body.tmp 2>/dev/null \
+      | sed -E 's/^.//; s/.$//' | sort -u > tracking_ids.txt
+    [ -s tracking_ids.txt ] && add INFO "Home-page tracking IDs: $(paste -sd' ' tracking_ids.txt) (search them to find sister sites; tracking_ids.txt)"
+  fi
   rm -f chl_body.tmp
   if [ $CHL = 0 ]; then
     $CURL -L --max-redirs 3 "https://$D/.well-known/security.txt" > security_txt.txt

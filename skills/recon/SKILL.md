@@ -1,133 +1,107 @@
 ---
 name: recon
-description: Passive OSINT and external attack-surface review for a domain, or for a company or person name (it first finds and confirms the domains they own). Use whenever the user wants to audit a domain or company's external security posture, enumerate subdomains, check for subdomain takeover, review SPF/DKIM/DMARC, security headers, look for exposed secrets in public JavaScript or archived URLs, check lookalike domains, or produce a prioritized remediation checklist. Trigger on "recon", "OSINT", "attack surface", "subdomain inventory", "security posture", "shadow IT", or "harden my domain", even if the user does not say "recon".
+description: Passive OSINT and external exposure review for any target - a domain, an organization, a person, an email address or a username (with image and phone checks inside the person and organization playbooks). For domains and organizations it finds and confirms owned domains, inventories subdomains, checks takeover, SPF/DKIM/DMARC, security headers, Shodan-listed ports and CVEs, secrets in public JavaScript and archived URLs, breaches, exposed documents and lookalike domains, and returns prioritized fixes. For a person, email or handle it runs a digital-footprint audit - breached accounts, where a handle is registered, impersonation, data-broker listings to opt out of - for the user or a consenting subject. Trigger on "recon", "OSINT", "attack surface", "digital footprint", "what is exposed about us/me", "has this email been breached", "where is this username used", "subdomain inventory", "security posture", "shadow IT", "harden my domain" or "data broker opt-out", even if the user does not say "recon".
 ---
 
-# Recon (passive)
+# Recon (passive OSINT)
 
-Produces an external attack-surface report and prioritized fixes. The target is either:
-- **a domain** (`example.com`, or a URL): go straight to the recon run;
-- **a company or person name** (`Acme Corp`, `Jane Doe`): first find and confirm the domains it owns (step 0 below), then run recon on each confirmed domain.
+Finds what the public internet shows about a target and turns it into prioritized fixes or opt-outs.
 
-Treat input as a name when it has spaces, no dot, or does not end in a valid TLD.
+## Targets
 
-**Scope.** Passive and low-touch: public data sources (certificate logs, the web archive, search), DNS lookups, and a small number of plain GET requests a visitor could make: the home page, its first-party JavaScript, `security.txt`, response headers, a ports 80/443 liveness check, and a short fixed list of well-known paths (`/.git/HEAD`, `/.env`, `/server-status`, `/actuator/health`, `/swagger.json`, `/openapi.json`, `/api-docs`). No wordlist brute-forcing, other ports, fuzzing, logins or exploitation. If the user asks for those, say they are outside this skill. `--no-http` turns off every request to the target itself. Domain discovery (name input) also sends one home-page GET to each registered guess; its `--no-http` turns that off.
-
-## How to run
-Run everything yourself with bash, web_search and web_fetch. Do not hand commands back to the user or wait on them.
-
-Name input, domain discovery first:
-```
-bash scripts/discover_domains.sh "<name>" [--person] [--no-http] [--out DIR]
-```
-It guesses domains from the name (legal suffixes like Inc/Ltd/AB stripped; `--person` adds firstlast, first-last, flast, and similar forms), resolves NS/A/MX, and for registered ones fetches the home-page title and final host after redirects. It writes `discover_<slug>/candidates.tsv` (domain, source, NS, A, MX, final_host, title, title_match, note). The `note` column flags parking/for-sale nameservers and cross-domain redirects. A registered guess is not proof of ownership; see step 0.
-
-Domain input, or each confirmed domain:
-```
-bash scripts/passive_recon.sh <domain> [--no-http] [--browser] [--out DIR]
-```
-Run without `--browser` first. If `status.txt` shows `bot_challenge`, rerun with `--browser` (see "Bot challenges" below).
-The script installs what it needs (dig, jq, plus assetfinder, waybackurls, httprobe, anew and gf built from source with Go via `scripts/install_tools.sh`). It uses dnstwist only if already installed. It writes to `recon_<domain>/`:
-
-| File | Feeds step | Contents |
+| Input | Recognize by | Playbook |
 |---|---|---|
-| `status.txt` | all | Per-source result: OK / NOT RUN (reason) |
-| `findings.txt`, `counts.txt` | 3-7 | Severity-tagged findings `[HIGH] [MED] [LOW] [INFO]` and totals |
-| `subs.txt`, `subs_raw.txt` | 3 | Deduplicated and raw subdomains from all sources |
-| `subs_known.txt` | 3 | Every host seen across runs; hosts new since the last run become INFO findings |
-| `resolve.tsv`, `dangling_candidates.tsv` | 4 | host, CNAME, A record, DNS status; CNAMEs whose target does not resolve |
-| `email_dns.txt` | 5 | NS, MX, TXT, DMARC, MTA-STS, TLS-RPT, CAA, DS, DKIM selectors |
-| `live_urls.txt`, `live_hosts.txt` | 6 | Subdomains answering on ports 80/443 (httprobe) |
-| `headers/<host>.txt`, `security_txt.txt` | 6 | Response headers (apex, www, up to 25 live hosts); security.txt |
-| `js/`, `js_map.txt`, `js_srcs.txt` | 7 | First-party JS from the home page (secrets in findings are redacted) |
-| `wayback_urls.txt`, `archived_*.txt`, `wayback_hosts.txt` | 2, 7 | Archived URLs and the sensitive files, secret-like params and admin/docs paths found in them |
-| `lookalikes.tsv`, `lookalikes.txt` | 9 | Registered lookalikes: domain, fuzzer, A, MX, NS (from dnstwist, or the built-in generator) |
-| `lookalikes_known.txt` | 9 | Every lookalike seen across runs; ones new since the last run become INFO findings |
-| `browser_status.txt` | 6, 7 | Browser fallback result (only with `--browser` on a challenged site) |
+| Domain | `example.com`, a URL | Domain |
+| Organization | a company or brand name: spaces, no dot, no valid TLD | Organization, then Domain on each confirmed domain |
+| Person | a person's name | Person |
+| Email | contains `@` | Email |
+| Username | `@handle`, or the user calls it a username or handle | Username |
+| Image, phone number | a photo file/URL or a number | Steps inside Person (or Organization for a logo) |
 
-After the script, read `status.txt` first. A source marked NOT RUN has no result: say "not run", never "clean". Substitute with web_search/web_fetch where you can (for example certificate-log or Censys result pages) and label those results as coming from the web. If a host is blocked, check the proxy's `x-deny-reason` and tell the user network settings can be updated.
+If a name could be a company or a person, ask once. Findings feed other playbooks (an address found on a site goes to Email, a handle on a profile goes to Username), but only while the new target is still within the authorization below.
 
-## Why several subdomain sources
-Each source sees different things, so the script takes the union and dedupes it. Overlap is expected; the point is coverage.
+## Authorization and scope
 
-| Source | What it adds | Notes |
+**Passive and low-touch.** Public datasets (certificate logs, the web archive, Shodan InternetDB, breach indexes, search engines, registries), DNS lookups, and plain GETs a visitor could make: the target's home page, first-party JS, `security.txt`, response headers, ports 80/443 liveness, a short fixed list of well-known paths, and one GET per public profile URL in `username_check.sh`. No wordlist brute-forcing, other ports, fuzzing, logins or exploitation. If the user asks for those, say they are outside this skill. `--no-http` on the domain scripts turns off every request to the target itself.
+
+**Never:** create accounts or sock puppets, use fake identities, log in to anything, retrieve passwords or breach dumps, buy data, or contact the target or its people.
+
+## Tools
+
+Run everything yourself with bash, web_search and web_fetch. Do not hand commands back to the user or wait on them. Scripts are in `scripts/`; each writes `status.txt`.
+
+| Script | Target | Does |
 |---|---|---|
-| crt.sh and certspotter | Hosts that ever had a TLS certificate | Two logs because each has gaps and rate limits |
-| assetfinder | Non-certificate public sources (archives, passive DNS-style APIs) | No API keys; installed automatically |
-| waybackurls | Hosts that appeared in archived pages, including retired or dev hosts that never had a certificate | Also supplies the archived URLs used in step 7 |
-| subfinder | Extra sources that need API keys | Optional; used only if already installed |
+| `discover_domains.sh "<name>" [--person] [--no-http]` | Organization, person | Guesses domains from the name, resolves NS/A/MX, fetches titles. Writes `candidates.tsv` (domain, source, NS, A, MX, final_host, title, title_match, note; `note` flags parking and cross-domain redirects). |
+| `passive_recon.sh <domain> [--no-http] [--browser]` | Domain | Full domain review. Outputs, sources and check details: `references/domain.md`. |
+| `email_check.sh <email>` | Email | MX provider, whether others can spoof the address (DMARC/SPF), breaches (LeakCheck, HIBP), public Gravatar. Writes `findings.txt`, `breaches.tsv`. |
+| `username_check.sh <handle> [--cat CATEGORY]` | Username | Checks ~700 sites from the WhatsMyName list. Writes `found.tsv`, `unclear.tsv`. |
+| `manual_log.sh init\|set\|check <dir> ...` | all | Tracks the manual sources in `<dir>/manual.tsv`. See "Manual sources" below. |
 
-If both certificate sources are NOT RUN, the inventory is incomplete: say so in the report.
+Optional keys, used when set in the environment: `VT_API_KEY` (VirusTotal subdomains), `HUNTER_API_KEY` (email pattern and count), `HIBP_API_KEY` (per-address breaches). dnstwist and subfinder are used if installed. A missing key is SKIPPED, not a gap.
 
-## Lookalike domains: dnstwist or built-in
-dnstwist is used if the `dnstwist` command is installed (it is not installed automatically). It runs with `--registered` plus a common-TLD swap list and outputs JSON, which the script flattens into `lookalikes.tsv`. If dnstwist is not installed, `scripts/lookalikes_fallback.sh` runs instead. It is a smaller generator: omission, repetition, transposition, hyphenation, keyboard replacement, ASCII homoglyphs, vowel swap, addition, TLD swap and a few combosquats (`-login`, `-support`, `get…`, and so on). It has no IDN homoglyphs, bitsquats or dictionaries. `status.txt` names the engine that ran. When the fallback ran, say in the report that lookalike coverage is reduced and that installing dnstwist (`brew install dnstwist` or `pip install dnstwist`) gives fuller results. For full classification of what each lookalike serves (live kit, parking, lapsed), use the `typosquat-scan` skill.
+**Read `status.txt` first after every script.** A source marked NOT RUN has no result: say "not run", never "clean". Substitute with web_search/web_fetch where you can and label those results as coming from the web. If a host is blocked, check the proxy's `x-deny-reason` and tell the user network settings can be updated.
 
-## Bot challenges (Cloudflare and similar)
-Sites behind a managed challenge answer curl with a 403 "Just a moment..." page (`cf-mitigated: challenge`). Without handling this, security.txt, the well-known paths and the JS scan quietly record the challenge page and produce false "missing" or "clean" results. The script detects the challenge on the home page and then:
-- skips header checks for every challenged host and adds an INFO line instead (the headers belong to the challenge page, not the app);
-- without `--browser`: marks `security_txt`, `well_known_paths` and `js_scan` as NOT RUN;
-- with `--browser`: runs `scripts/browser_fetch.js`. It opens a **visible** Chrome window, loads the home page like a visitor, and repeats the same GETs from inside that page: it saves first-party JS (including lazy chunks), fetches security.txt and the well-known paths, compares them with a random control path to catch catch-all 200s, and checks up to 15 `.map` files. Then `scan_secrets.sh` scans the JS.
+### Manual sources
+Registries, reverse IP and WHOIS, tech fingerprinting, data brokers, reverse image search and search-engine dorks have no script. `references/sources.md` says how to query each one; read it before the first manual step. Every manual step is tracked in `manual.tsv` (source, step, status, severity, finding, evidence) so a skipped step shows up instead of disappearing:
+1. **Seed.** After the playbook's scripts finish, run `manual_log.sh init <out_dir> <playbook>...` once per output directory (`recon_<domain>/`, `discover_<slug>/`, `email_<...>/`, `username_<handle>/`). Name every playbook the run covers (a person audit is usually `person email username`). It adds a pending row per manual source those playbooks name, plus a `fallback-<source>` row for each NOT RUN line in that directory's `status.txt`. The step column matches the playbook step numbers below.
+2. **Record.** After each manual check run `manual_log.sh set <out_dir> <source> <status> [severity] [finding] [evidence-url]`. Status is `done`, `blocked` (the fetch failed or hit a bot wall), `not_checked` (needs an account, or the source is gone) or `n/a` (out of scope for this run, such as WiGLE without physical scope). Give a finding with a severity from the scale under Output, or `done - "nothing found"`. Repeat `set` for a source with several findings; each becomes its own row. Sources you use that were not seeded go in the same way.
+3. **Gate.** Before writing the report, `manual_log.sh check <out_dir>` for each directory must print `manual: complete`. Resolve every pending row: do the check, or mark it with the reason.
 
-Requirements: node, Playwright reachable through `NODE_PATH` or a global install, and Google Chrome installed (`BROWSER_CHANNEL=chromium` uses Playwright's own build instead). Headless browsers usually stay challenged, so the window must be visible and the run needs a desktop session. Static assets (`/assets/*.js`) are often not challenged even when HTML pages are.
+## Playbooks
 
-Limits (scope):
-- Do not click, solve or automate interactive challenges, and do not spoof browser fingerprints.
-- Some paths, typically `/.env` and `/.git/*`, stay challenged by a path-specific WAF rule even in a cleared session. Report them as "blocked by WAF, origin unknown", never as clean, and tell the owner to verify from the Cloudflare Security Events log, a scanner skip rule (a WAF custom rule that skips challenges on a secret header), or from inside the network.
-- If the browser fallback is NOT RUN or the challenge does not clear, the same "not run" rule applies.
-
-## Workflow
-0. **Resolve a name to domains** (name input only; skip for a domain):
-   - **Authorization.** Recon on a name is for the user's own organization, a client they are engaged to assess, or the user themself. For a person, it is for the user themself, or for someone the user protects with consent, for example an executive in an exec-protection program. If the context does not show this, state the assumption in the scope line. Collect only internet-facing assets: domains, sites, mail and DNS configuration. Do not collect or report home addresses, phone numbers, relatives, private social accounts or other personal data.
-   - **Collect candidates.** Run `discover_domains.sh` (add `--person` for a person). Then web_search for the official website, Wikipedia/Wikidata ("official website", P856), Crunchbase/LinkedIn company pages, the GitHub org, app-store listings, and press pages. On the official site, read the footer, imprint/legal notice, privacy policy and terms. These often name the legal entity, sister brands and other domains. For a person, look for a personal site, blog, GitHub profile or portfolio linked from their verified profiles.
-   - **Confirm ownership.** A domain is *confirmed* with one strong signal: an official source links it as theirs, it redirects to a confirmed domain, or its own site or legal notice names the entity. Two weak signals also confirm it: the same non-generic nameservers as a confirmed domain (for example `ns0.<brand>.com`, or the same Cloudflare NS pair), the same MX tenant or SPF includes, or a matching page title. Shared generic hosting alone (any Cloudflare, any Google MX) proves nothing. Parked or for-sale nameservers (`note` column) mean the domain is not theirs: hand those to step 9 as brand-protection items, not scan targets. Domains held by a different entity with the same name are *excluded*.
-   - **Pick scan targets.** The primary domain is the official website's domain. Run the recon script on it, then on up to four more confirmed domains, primary brands first. List any further confirmed domains as "confirmed, not scanned". If nothing can be confirmed, stop and report the candidates with their evidence. Do not scan unconfirmed domains.
-1. **Scope**: confirm the domain and any hosts to exclude. Read `security.txt` and any disclosure policy for scope and exclusions.
-2. **Public footprint**: web_search for company overview, bug bounty/VDP page, past incidents and post-mortems, breach reports. Cite sources.
-3. **Subdomain inventory**: use `subs.txt`. If the user supplied a DNS zone export or cloud inventory, diff against it; otherwise treat each unexpected host as shadow IT for the owner to confirm.
-4. **Takeover / dangling records**: use `resolve.tsv` and findings. Confirm any HIGH by viewing the host's public page for the provider's "unclaimed" message. See Check reference below.
-5. **Email and DNS**: SPF, DMARC (target `p=reject`), DKIM, MTA-STS, TLS-RPT, CAA, DNSSEC. Custom DKIM selectors may exist, so "not found" is INFO, not a failure.
-6. **Web surface**: review `headers/` and the well-known-path findings. Note clickjacking exposure on embeddable widgets, CORS on API hosts, cookie flags, and any exposed docs or health endpoints.
-7. **Secrets and code exposure**: the script scans first-party JS for key patterns (`scripts/patterns/secrets.json`), flags public source maps, and mines archived URLs for secret-like params and leaked files (it re-checks up to 30 flagged URLs to see if they are still live). Review those findings; values are redacted, so never paste full secrets into the report. Run gitleaks/trufflehog on repos the user names, and search GitHub for the domain in public code.
+### Domain
+Run `passive_recon.sh <domain>` without `--browser`; if `status.txt` shows `bot_challenge`, rerun with `--browser` (see `references/domain.md`).
+1. **Scope**: confirm the domain and hosts to exclude. Read `security.txt` and any disclosure policy.
+2. **Public footprint**: web_search for the bug bounty/VDP page, past incidents, post-mortems and breach reports; include HIBP domain breaches from findings. Run the documents, config, pastes, boards, cloud-storage and code dorks from `references/sources.md`. Cite sources.
+3. **Subdomain inventory**: `subs.txt`. Diff against a DNS zone export or cloud inventory if the user supplied one; otherwise each unexpected host is shadow IT for the owner to confirm.
+4. **Takeover / dangling records**: `resolve.tsv` and findings. Confirm each HIGH by viewing the host's public page for the provider's "unclaimed" message.
+5. **Email and DNS**: SPF, DMARC (target `p=reject`), DKIM, MTA-STS, TLS-RPT, CAA, DNSSEC. Custom DKIM selectors may exist, so "not found" is INFO.
+6. **Web and host surface**: `headers/`, well-known-path findings, `internetdb.tsv`. Note clickjacking on embeddable widgets, CORS on API hosts, cookie flags, exposed docs or health endpoints, and Shodan-listed admin/database ports or CVEs (unverified). Look up the stack on BuiltWith when versions matter.
+7. **Secrets and code exposure**: review the JS, source-map and archived-URL findings (values are redacted; never paste full secrets). Run gitleaks/trufflehog on repos the user names and search GitHub for the domain.
 8. **Supply chain and fraud controls** (if the business sells goods or moves money): scoped API keys, spend caps, velocity/anomaly alerts, approval gates for config and supplier changes.
-9. **Brand protection**: review `lookalikes.tsv` (lookalikes with MX can send mail as a near-identical address) and, for name input, the parked or third-party-held candidates from step 0. Look for phishing pages on lookalikes and outline a takedown workflow.
+9. **Brand protection**: `lookalikes.tsv` (lookalikes with MX can mail as a near-identical address), the impersonation dork, and parked or third-party candidates from discovery. Outline a takedown workflow.
+
+### Organization
+1. **Collect candidate domains.** Run `discover_domains.sh "<name>"`. Then web_search for the official website, Wikipedia/Wikidata (P856), Crunchbase/LinkedIn pages, the GitHub org, app-store listings and press pages. Look up the legal entity and its parent and subsidiaries on OpenCorporates. On the official site, read the footer, imprint, privacy policy and terms for the legal entity, sister brands and other domains. After the primary domain's recon run, search its `tracking_ids.txt` IDs (BuiltWith relationships, DNSlytics, web search) and run ViewDNS reverse WHOIS on the registrant organization; both surface sister sites.
+2. **Confirm ownership.** One strong signal confirms: an official source links it, it redirects to a confirmed domain, or its own site or legal notice names the entity. Two weak signals also confirm: the same non-generic nameservers as a confirmed domain (for example `ns0.<brand>.com`, or the same Cloudflare NS pair), the same MX tenant or SPF includes, a shared analytics ID, or a matching title. Shared generic hosting alone (any Cloudflare, any Google MX) proves nothing. Parked or for-sale domains are brand-protection items, not scan targets. Domains held by a different entity with the same name are excluded.
+3. **Scan.** Run the Domain playbook on the primary domain, then on up to four more confirmed domains, primary brands first. List the rest as "confirmed, not scanned". If nothing can be confirmed, stop and report the candidates with their evidence.
+4. **People and phishing surface.** Email pattern and indexed address count (`email_exposure.txt` or Hunter by hand), role addresses that receive invoices or payroll, and staff named on public filings. Report counts, the pattern and roles; never a list of employees.
+5. **Brand accounts.** `username_check.sh <brand> --cat social` and NameChk for unclaimed handles; search for impersonation accounts and for the logo on phishing pages (reverse image search).
+6. **Physical scope** office SSIDs on WiGLE.
+
+### Person (exposure audit)
+Only for the user or a consenting subject; for anyone else run step 2 alone. Start from what the user gives (names, known emails, handles, photos, phone, city) and look only for where that data is exposed, not for new facts about the person.
+1. **Search sweep**: the person-footprint dork from `references/sources.md` for each name, email and handle.
+2. **Personal domains**: `discover_domains.sh "<name>" --person`, confirm ownership as for an organization, then the Domain playbook on confirmed personal domains.
+3. **Emails**: `email_check.sh` on each known address.
+4. **Handles**: `username_check.sh` on each known handle. Keep a hit only when it links to a confirmed profile or shares a distinctive avatar, bio or link; a matching handle alone is someone else until shown otherwise.
+5. **Data brokers**: for each broker in `references/sources.md`, record listed / not listed / not checked, the data categories shown, and the opt-out page.
+6. **Images**: reverse image search of profile photos for impersonation accounts; GPS and device metadata on photos the person publishes.
+7. **Phone**: whether the number appears on brokers or in search results, and its caller-ID name. Note TrueCaller as not checked (needs an account).
+8. **Public profiles**: what their own public profiles reveal (location tags, workplace, family, routine) and the privacy setting that hides each.
+
+### Email
+Run `email_check.sh <email>`. Then web_search the address in quotes and with the pastes and code dorks. If the domain is an organization in scope, add the Domain playbook for it. A breach that includes passwords is High while the account or a reused password is still in use.
+
+### Username
+Run `username_check.sh <handle>`; add `--cat` to narrow it. Verify a sample of hits by viewing them and drop false positives. Retry `unclear.tsv` sites by hand only when they matter. For a brand handle, report impersonation accounts (takedown) and unclaimed handles on major platforms (defensive registration).
 
 ## Output
-Reply in chat (short, mobile-friendly) unless the user asks for a file:
-- Scope line (domain and exclusions; for name input: the name, the authorization assumption, and the domains scanned)
-- For name input: a domains table with domain, status (scanned / confirmed, not scanned / unconfirmed / excluded / parked or third-party), and evidence
-- Findings table: ID, asset, issue, severity, evidence, fix, owner
-- Top 5 actions this week
-- Not checked: every NOT RUN source from `status.txt`, with the reason
+Build the report from the files, not from memory: findings from every `findings.txt` plus the `manual.tsv` rows that carry a severity, and "Not checked" from every `status.txt` NOT RUN line plus the `manual.tsv` rows marked `blocked` or `not_checked`. Reply in chat (short, mobile-friendly) unless the user asks for a file:
+- Scope line: the target, its type, exclusions, and what was scanned
+- Targets table when more than one asset is involved: asset, type, status (scanned / confirmed, not scanned / unconfirmed / excluded / parked or third-party), evidence
+- Findings table: ID, asset, issue, severity, evidence, fix, owner. For a person, replace owner with the action (opt-out link, password change, privacy setting)
+- Not checked: every NOT RUN source and every `blocked` or `not_checked` manual source, with the reason
 
-Severity: takeover, exposed secret, or reachable `/.env` or `/.git` = Critical/High; DMARC `p=none`, no HSTS, insecure cookies, secret-like archived params = Medium; missing CSP/CAA/DNSSEC/security.txt = Low; archive-only or informational notes = Info.
+Severity:
+- **Critical/High**: subdomain takeover, exposed secret, reachable `/.env` or `/.git`, a breached password still in use
+- **Medium**: DMARC missing or `p=none`, no HSTS, insecure cookies, secret-like archived params, breach without passwords, Shodan-listed admin/database ports or CVEs (unverified), impersonation account, data-broker listing with home address or phone
+- **Low**: missing CSP/CAA/DNSSEC/security.txt, lookalikes with MX, unclaimed brand handle, photo GPS metadata
+- **Info**: archive-only signals, past breaches of the service, inventory notes
 
 ## Rules
 - Stay within the scope above. Do not scan other ports, brute-force paths, fuzz or log in, and do not exploit anything you find.
-- Report only what evidence shows. Archived URLs prove a file existed once; only the re-check shows whether it is live now. Never fabricate subdomains or results, and do not report a missing record as a finding when the DNS or HTTP step was blocked.
-- Keep sensitive findings out of anything shared publicly.
-- For name input, scan only confirmed domains. Never treat a guessed domain as the target's without evidence. A domain with the same name can belong to someone else.
-- For a person, stay on their internet-facing assets. No personal-data profiling.
-
-## Check reference
-
-### Takeover-prone CNAME targets
-S3/CloudFront, Heroku, GitHub Pages, Fastly, Azure (azurewebsites, trafficmanager, blob.core.windows.net), Zendesk, Shopify, Netlify, Vercel, Pantheon, Ghost, Readme, Surge, Bitbucket, WP Engine, Statuspage. Signal: CNAME target is NXDOMAIN, or the host serves the provider's "unclaimed" page (NoSuchBucket, "There isn't a GitHub Pages site here", "No such app", "Repository not found"). Fix: delete the DNS record or reclaim the resource.
-
-### Email
-- `dig TXT <d>`: exactly one SPF record, ends `-all` or `~all`, under 10 DNS lookups, never `+all`/`?all`.
-- `dig TXT _dmarc.<d>`: `p=reject` (or `quarantine`) with `rua=` reporting.
-- DKIM: `<selector>._domainkey.<d>`; common selectors: default, google, selector1, selector2, k1, s1, mail.
-- MTA-STS: `_mta-sts.<d>`; TLS-RPT: `_smtp._tls.<d>`.
-
-### Headers to expect
-Strict-Transport-Security (with preload), Content-Security-Policy, X-Content-Type-Options, frame-ancestors (or X-Frame-Options), Referrer-Policy, cookies Secure/HttpOnly/SameSite. CORS must not reflect arbitrary origins with credentials.
-
-### Well-known paths the script requests (one GET each)
-`/.git/HEAD` and `/.env` returning 200 = High. `/server-status`, `/actuator/health`, `/swagger.json`, `/openapi.json`, `/api-docs` returning 200 = Info: confirm it is meant to be public. Beware SPAs that return 200 for every path; check the body before reporting. The script follows redirects (an apex-to-www 301 would otherwise hide a 200). A 403 challenge on these paths means unknown, not absent.
-
-### Archived-URL signals (from the web archive)
-Sensitive file names (`.env`, `.sql`, `.bak`, `.git`, `wp-config`), secret-like query parameters (`token=`, `api_key=`, `password=`), and admin/docs paths (`/admin`, `/swagger`, `/actuator`). The archive shows they existed once; the script re-checks flagged URLs to see if they are still live.
-
-### Other commands
-- `gitleaks detect` / `trufflehog git <repo>` on repos the user names
-- `dnstwist --registered <d>` for lookalike domains (the script already runs it if installed)
+- Report only what evidence shows. Archived URLs prove a file existed once; only the re-check shows whether it is live now. Shodan data can be stale. A matching name or handle is not the same person. Never fabricate results, and do not report a missing record as a finding when the step was blocked.
+- For organization and person input, scan only confirmed domains. A domain with the same name can belong to someone else.
+- Redact secrets and keep sensitive findings out of anything shared publicly.
