@@ -30,7 +30,7 @@ ln -s ~/.agents/skills ~/.opencode/skills
    Design:         arch-diagram · kiss-check · threat-model
    Develop:        build-from-spec · architecture-audit · taste
    Test:           test-generator · debug
-   Review & Ship:  pr-walkthrough · code-reviewer · security-analysis · semgrep-audit
+   Review & Ship:  lgtm · pr-walkthrough · code-reviewer · security-audit · semgrep-audit
                    gha-audit · audit-fix · create-pr · releaser
 ```
 
@@ -39,7 +39,7 @@ ln -s ~/.agents/skills ~/.opencode/skills
 - **Design** -- `arch-diagram` to visualize the system, `kiss-check` to challenge complexity, `threat-model` to map what an attacker does with it
 - **Develop** -- `build-from-spec` to implement a spec section by section, one commit each, `architecture-audit` for architecture and code quality, `taste` for refactoring house rules — scope, indirection, placement, naming, comments, signatures
 - **Test** -- `test-generator` for coverage, `debug` for test-first bug fixing
-- **Review & Ship** -- `pr-walkthrough` for a guided-review HTML page that walks a human through a PR in call order, `code-reviewer` + `security-analysis` + `semgrep-audit` for code review, `gha-audit` for CI security, `audit-fix` for dependency vulnerabilities, `create-pr` to open the PR, `releaser` to cut a release
+- **Review & Ship** -- `lgtm` for a final pre-merge pass that runs every check in parallel and applies the strongest fixes, `pr-walkthrough` for a guided-review HTML page that walks a human through a PR in call order, `code-reviewer` + `security-audit` + `semgrep-audit` for code review, `gha-audit` for CI security, `audit-fix` for dependency vulnerabilities, `create-pr` to open the PR, `releaser` to cut a release
 
 | Skill | Description |
 |-------|-------------|
@@ -55,12 +55,13 @@ ln -s ~/.agents/skills ~/.opencode/skills
 | [architecture-audit](skills/architecture-audit/SKILL.md) | Refactors code toward Clean Architecture and Clean Code principles. Fixes dependency violations, separates concerns, improves code quality. |
 | [kiss-check](skills/kiss-check/SKILL.md) | Forces justification for complex solutions. Must explain why simpler won't work. |
 | [pr-visualizer](skills/pr-visualizer/SKILL.md) | Generates a self-contained HTML page explaining a PR/branch/diff at a glance — interactive SVG graphs, file-change cards, decisions timeline, before/after toggle. |
+| [lgtm](skills/lgtm/SKILL.md) | Final pre-merge pass: runs the repo's build checks plus security-audit, dont-reinvent-the-wheel, architecture-audit, code-review, taste and the repo's own rules in parallel, then applies the strongest fixes in one pass. |
 | [prd](skills/prd/SKILL.md) | Generates Product Requirements Documents with clarifying questions, user stories, and acceptance criteria. |
 | [pr-walkthrough](skills/pr-walkthrough/SKILL.md) | Generates a self-contained HTML page that walks a reviewer through a PR as a guided journey — trust-flow map, numbered stops ordered by call depth from entry points/trust boundaries down into business logic, per-stop trust-tagged review questions, and live progress tracking. |
 | [repo-visualizer](skills/repo-visualizer/SKILL.md) | Generates a self-contained HTML page mapping an entire codebase — dependency graph, directory tree, runtime flows, module cards, and a "where to start" onboarding checklist. |
 | [releaser](skills/releaser/SKILL.md) | Cuts a new release of a bun package: bumps version, runs typecheck and tests, pushes the git tag, creates a GitHub release with curated changelog. |
 | [rfc-generator](skills/rfc-generator/SKILL.md) | Creates RFC documents for new features through interactive questioning. |
-| [security-analysis](skills/security-analysis/SKILL.md) | Identifies security vulnerabilities and analyzes security reports. |
+| [security-audit](skills/security-audit/SKILL.md) | White-box security audit of a path, module, PR or diff: builds a THREAT_MODEL.md with the owner when missing, traces source to sink, proves reachability, has a fresh critic challenge each candidate, and confirms Critical/High with a failing test. `--ci` returns a short report for PR checks. |
 | [semgrep-audit](skills/semgrep-audit/SKILL.md) | White-box security auditor with semgrep integration. Triages scan results and proposes concrete fixes. |
 | [specs-generator](skills/specs-generator/SKILL.md) | Creates SPECS.md files for new features and design documentation. |
 | [taste](skills/taste/SKILL.md) | House rules for refactoring, distilled from past review feedback — pins scope, removes indirection, places code where it belongs, and checks naming, comments, signatures, and verification. |
