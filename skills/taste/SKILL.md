@@ -3,9 +3,10 @@ name: taste
 description: >-
   House rules for refactoring, distilled from past review feedback on refactoring requests.
   Use whenever asked to refactor, simplify, clean up, clean code, rename, extract, inline,
-  move, decouple, collapse, or remove indirection in existing code, or to propose refactoring
-  opportunities on a branch, diff, or file. Covers scope, indirection, placement, naming,
-  comments, signatures, and verification.
+  move, decouple, collapse, or remove indirection in existing code, to propose refactoring
+  opportunities on a branch, diff, or file, or to remove low-value or noisy comments. Covers
+  scope, indirection, placement, naming, comments (strict: delete any comment that is not a
+  non-obvious why), signatures, and verification.
 ---
 
 # Taste
@@ -21,6 +22,8 @@ description: >-
 3. **Propose when the request is open** ("propose refactoring", "look for opportunities",
    "wdyt?"). Numbered list, highest impact first, one line each with `file:line`. For renames
    give 2-3 alternatives. Say "current approach is fine" when it is. Wait for the pick.
+   Always run the comment pass (see Comments) on every comment in scope, even when the
+   structure is fine.
 4. **Execute the smallest change** that satisfies the request.
 5. **Sweep.** After a rename, move, or signature change, update every caller, test, doc, and
    prompt that references it.
@@ -76,13 +79,31 @@ description: >-
 
 ## Comments
 
-- Keep a comment only if it adds a non-obvious why. The how is the code.
-- Delete comments that narrate the code, restate the function name, say where else something
-  is enforced, or describe how other code depends on this one.
-- No comments referencing temporary flags or rollout state.
-- Don't duplicate a comment across layers. File-header comments stay short.
-- A business or economic reason for a non-obvious constant is welcome, in `/** */` form, and
-  must be precise.
+The default is no comment. Every comment in scope (code, tests, JSDoc, file headers) must pass
+this test, and one that fails is deleted, not reworded:
+
+> Would a competent reader of this code, without the comment, make a wrong assumption or a
+> wrong change here? If not, delete it.
+
+- Keep only a non-obvious why: a gotcha, a trade-off, a security or ordering constraint, an
+  external system's quirk, a business reason for a constant. The how is the code.
+- One line. Two only when the why truly needs it. No paragraphs, no bullet lists in comments.
+- Delete comments that:
+  - narrate or summarize the next lines (`// fetch the user`, `// step 2: validate`)
+  - restate the function, variable, constant or test name, or its signature
+  - say where else something is enforced, or how other code depends on this one
+  - duplicate a comment in another layer (route and controller, caller and callee)
+  - reference temporary flags, rollout state, tickets, PRs, authors or dates
+  - are commented-out code, section dividers, or `TODO`s without an owner and a reason
+- No JSDoc blocks with `@param`/`@returns` that repeat the types. A `/** */` is for what the
+  type cannot say (unit, currency, edge result, mutation, `@throws`) and stays one line when it can.
+- Tests: the test name is the documentation. A comment in a test is only for a non-obvious
+  setup reason, such as why a mock exists when a repo rule requires it.
+- When code changes, delete or update its comment in the same change. A stale comment is worse
+  than none.
+- In a review or open proposal, list every comment the diff adds that fails the test, as its own
+  finding with `file:line` and the deletion. Comments are always in scope for the diff, even
+  when nothing else needs changing.
 
 ## Signatures
 
