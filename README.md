@@ -50,6 +50,7 @@ ln -s ~/.agents/skills ~/.opencode/skills
 | [create-pr](skills/create-pr/SKILL.md) | Creates pull requests with auto-generated title and description. |
 | [debug](skills/debug/SKILL.md) | Test-first debugging. Creates reproducing tests, then uses subagents to implement fixes. |
 | [gha-audit](skills/gha-audit/SKILL.md) | Audits GitHub Actions workflows for security issues — dangerous triggers, script injection, unpinned actions, over-permissioned tokens. |
+| [handoff](skills/handoff/SKILL.md) | Takes one task (spec file, short description or task link) to reviewed code in a fresh mori worktree, runs `lgtm`, reports the worktree path and main diffs, then waits for approval before any PR. |
 | [i-know-kungfu](skills/i-know-kungfu/SKILL.md) | Tutors a human to genuine fluency in a concept/codebase/paper using a cognitive-science active-learning loop (retrieval, predict-reveal, spacing, Feynman teach-back). Main deliverable is a set of linked self-contained HTML pages — an overview hub with a concept-map graph, one active-recall lesson page per chunk, flashcards, a self-quiz, and a spaced-review plan. |
 | [interview](skills/interview/SKILL.md) | Asks non-obvious technical questions about implementation plans, tradeoffs, and constraints. |
 | [architecture-audit](skills/architecture-audit/SKILL.md) | Refactors code toward Clean Architecture and Clean Code principles. Fixes dependency violations, separates concerns, improves code quality. |
