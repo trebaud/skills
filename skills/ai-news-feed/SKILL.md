@@ -70,7 +70,11 @@ Merge items about the same story into one entry:
 - Add up to 2 commentary links under it, such as "Zvi's take" or "Interconnects analysis".
 
 ### 6. Write the digest
-Output the digest as Markdown in the response, unless the user asks for a file. Use this format:
+Output the digest as Markdown in the response, unless the user asks for a file.
+
+For HTML, build the site instead of hand-writing a page: write an edition JSON file per [references/edition.md](references/edition.md), run `scripts/builddigest.go` (Go, no dependencies), and open the generated `index.html` in the browser. Not an Artifact. That gives a front page plus one page per item, each with a longer summary, key points and a link to the original. Write each item's summary from the fetched article; if a source blocks fetching, say so in one line at the end of that item's body and summarize from secondary coverage.
+
+Use this format for the Markdown version:
 
 ```markdown
 # AI Research Digest: {start date} to {end date}
