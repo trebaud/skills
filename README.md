@@ -43,7 +43,7 @@ ln -s ~/.agents/skills ~/.opencode/skills
 
 | Skill | Description |
 |-------|-------------|
-| [ai-news-feed](skills/ai-news-feed/SKILL.md) | Builds a ranked digest of recent AI research news (AGI, safety and alignment, interpretability, evals, compute, governance) from a curated source list. Outputs Markdown, or a multi-page HTML edition rendered by a dependency-free Go builder. |
+| [agi-digest](skills/agi-digest/SKILL.md) | Builds a ranked digest of recent AI research news (AGI, safety and alignment, interpretability, evals, compute, governance) from a curated source list. Outputs Markdown, or a multi-page HTML edition rendered by a dependency-free Go builder. |
 | [arch-diagram](skills/arch-diagram/SKILL.md) | Generates Mermaid.js architecture diagrams. Keeps visual docs in sync with code. |
 | [audit-fix](skills/audit-fix/SKILL.md) | Audits prod dependencies and fixes vulnerabilities by tracing to root parents, using recursive updates, parent bumps, or replacements. |
 | [build-from-spec](skills/build-from-spec/SKILL.md) | Implements a spec (doc link, file path, URL or pasted text) by splitting it into ordered sections and building each one with its tests and its own commit. In Claude Code, it also tracks the sections in a side-pane progress mod. |

@@ -1,10 +1,10 @@
 ---
-name: ai-news-feed
+name: agi-digest
 description: Builds a ranked digest of recent AI research news (AGI, AI safety and alignment, interpretability, capabilities and evals, compute, governance) from a curated list of frontier-lab, safety-org and analyst sources. Use when the user asks for AI research news, an AI safety or AGI roundup, or "what's new in AI research".
 allowed-tools: WebFetch, WebSearch, Bash(date:*), Read, Edit
 ---
 
-# AI Research News Digest
+# AGI Digest
 
 ## Workflow
 

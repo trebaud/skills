@@ -3,9 +3,9 @@
 Input for `scripts/builddigest.go`. One file per edition.
 
 ```
-go run /path/to/skills/ai-news-feed/scripts/*.go \
+go run /path/to/skills/agi-digest/scripts/*.go \
   -data edition.json \
-  -css  /path/to/skills/ai-news-feed/references/digest.css \
+  -css  /path/to/skills/agi-digest/references/digest.css \
   -out  digest
 ```
 
