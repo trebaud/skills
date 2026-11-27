@@ -10,7 +10,7 @@ go run /path/to/skills/ai-news-feed/scripts/*.go \
 ```
 
 Output: `digest/index.html`, `digest/items/<slug>.html`, `digest/digest.css`.
-Open `digest/index.html`. A full worked example is in `edition.example.json`.
+Open `digest/index.html`.
 
 ## Top level
 

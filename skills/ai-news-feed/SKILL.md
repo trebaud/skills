@@ -34,7 +34,7 @@ If a source fails, use these fallbacks in order:
 2. Run WebSearch with `site:{domain}` plus the current month and year.
 3. Record the source under **Couldn't check** in the digest. Never guess what a source posted.
 
-Some feeds are very large (METR's is several MB). The first chunk returned holds the newest items, so don't page further.
+Some feeds are very large. The first chunk returned holds the newest items, so don't page further.
 
 ### 3. Catch stories the list missed
 Run 2–3 WebSearch queries, such as:
@@ -58,7 +58,7 @@ Keep items that match at least one theme:
 Drop customer case studies, product how-tos, hiring posts, events, and pure business news unless it changes the research picture (for example, a big compute deal).
 
 Score each item from 1 to 5:
-- **5**: new frontier model or system card, major safety finding, a key eval/measurement result (METR, AISI, Epoch), or a major policy action.
+- **5**: new frontier model or system card, major safety finding, a key eval or measurement result, or a major policy action.
 - **3–4**: substantive research post from a listed org.
 - **1–2**: minor update or commentary.
 
@@ -71,6 +71,8 @@ Merge items about the same story into one entry:
 
 ### 6. Write the digest
 Output the digest as Markdown in the response, unless the user asks for a file.
+
+Voice: write like a tech journalist such as Kevin Roose. Keep it concise, but include enough technical detail that each item tells the reader something concrete.
 
 For HTML, build the site instead of hand-writing a page: write an edition JSON file per [references/edition.md](references/edition.md), run `scripts/builddigest.go` (Go, no dependencies), and open the generated `index.html` in the browser. Not an Artifact. That gives a front page plus one page per item, each with a longer summary, key points and a link to the original. Write each item's summary from the fetched article; if a source blocks fetching, say so in one line at the end of that item's body and summarize from secondary coverage.
 
