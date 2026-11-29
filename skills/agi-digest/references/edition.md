@@ -21,7 +21,7 @@ Open `digest/index.html`.
 | `notCovered` | One line naming sources that could not be checked. Omit or leave empty to drop the footer |
 | `lead` | Slug of the lead story (highest score) |
 | `tops` | Slugs of the remaining top stories, up to 4, highest score first |
-| `themes` | `[{ "name": ..., "items": [slug, ...] }]`. Skip empty themes. The builder balances them across two columns |
+| `themes` | `[{ "name": ..., "items": [slug, ...] }]`. One entry per theme in SKILL.md step 4, in that order, each with at least one item not in `lead`/`tops` (backfill per the Themes rule in SKILL.md). The builder balances them across two columns |
 | `papers` | Slugs of papers, 3 max. Omit to drop the section |
 | `items` | Every item, in any order. Slugs must be unique and every slug referenced above must exist |
 
@@ -33,7 +33,7 @@ Open `digest/index.html`.
 | `title`, `org`, `date` | Headline, source name, publication date as shown on the source |
 | `by` | Author(s), if the source names them. Optional |
 | `url` | The original article. Linked from the index and the item page |
-| `img` | The source page's own `og:image` / `twitter:image`. Never invent one; leave empty for a text-only item |
+| `img` | An image URL copied verbatim from a fetched page: the article's `og:image` if visible, otherwise the first chart, figure or photo in its body (see SKILL.md step 6). Never invent one; leave empty for a text-only item |
 | `imgAlt`, `caption` | Alt text; caption only when the image comes from a different page than `url`, e.g. `"Image: Understanding AI"` |
 | `theme` | Short label in the kicker. Optional |
 | `dek` | One or two sentences on the index |

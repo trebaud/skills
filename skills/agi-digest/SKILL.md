@@ -21,7 +21,7 @@ Copy this checklist and tick items off as you go:
 
 ### 1. Set the time window
 - Use the window the user gives ("today", "this week", "since Monday").
-- If none is given, default to the **last 3 days** and say so in the first line of the digest.
+- If none is given, default to the **last 3 days** and say so in your reply (or in the first line of a Markdown digest).
 - Get today's date from the environment (run `date`, or use a time tool if one is available). Never assume it.
 
 ### 2. Sweep the source list
@@ -70,13 +70,27 @@ Merge items about the same story into one entry:
 - Add up to 2 commentary links under it, such as "Zvi's take" or "Interconnects analysis".
 
 ### 6. Write the digest
-Output the digest as Markdown in the response, unless the user asks for a file.
+Build the HTML site by default. Output Markdown in the response only when the user asks for Markdown or plain text.
 
 Voice: write like a tech journalist such as Kevin Roose. Keep it concise, but include enough technical detail that each item tells the reader something concrete.
 
-For HTML, build the site instead of hand-writing a page: write an edition JSON file per [references/edition.md](references/edition.md), run `scripts/builddigest.go` (Go, no dependencies), and open the generated `index.html` in the browser. Not an Artifact. That gives a front page plus one page per item, each with a longer summary, key points and a link to the original. Write each item's summary from the fetched article; if a source blocks fetching, say so in one line at the end of that item's body and summarize from secondary coverage.
+**HTML (default).** Build the site instead of hand-writing a page:
+1. Write an edition JSON file per [references/edition.md](references/edition.md) into a dated folder, e.g. `./agi-digest/{end date}/edition.json`.
+2. Write each item's summary from the fetched article. If a source blocks fetching, say so in one line at the end of that item's body and summarize from secondary coverage.
+3. Add images (see below).
+4. Run `scripts/builddigest.go` (Go, no dependencies) with `-out` set to a `site` folder next to the JSON, and open the generated `index.html` in the browser. Not an Artifact.
+5. In the reply, give the full path to `index.html`, the window (and whether it was the default), and the sources you couldn't check.
 
-Use this format for the Markdown version:
+That gives a front page plus one page per item, each with a longer summary, key points, an image when the source has one, and a link to the original.
+
+Images: give every item you can an image, at least the lead and the top stories.
+- WebFetch returns the article body, not the `<head>`, so `og:image` tags are usually invisible. Ask WebFetch for the first meaningful image in the article body (a chart, figure, photo or cover, not an avatar, logo or subscribe badge), with its exact URL and caption. For arXiv papers this is usually `arxiv.org/html/<id>/...` figure 1.
+- Use an image only when its caption or surrounding text shows it illustrates the story. Skip images whose content you can't tell.
+- If the primary page has none or blocks fetching, use a fitting body image from a commentary page about the same story, and set `caption` to that source (e.g. `"Image: Zvi Mowshowitz"`).
+- Never invent or construct an image URL. A relative `src` may be resolved against the page URL; nothing else. Leave `img` empty when no fetched page gives a fitting one.
+- Write `imgAlt` from the image's caption or alt text.
+
+**Markdown (on request).** Use this format:
 
 ```markdown
 # AI Research Digest: {start date} to {end date}
@@ -86,10 +100,12 @@ Use this format for the Markdown version:
    ↳ Commentary: [Zvi](url) · [Import AI](url)
 
 ## By theme
-### Safety & alignment
+### AGI & timelines
 - **[Title](url)** (Org, date): one line.
-### Capabilities & evals
+### Safety & alignment
 ### Interpretability
+### Capabilities & evals
+### Frontier models
 ### Compute & scaling
 ### Governance & policy
 
@@ -100,8 +116,9 @@ Use this format for the Markdown version:
 Couldn't check: {sources that failed, or "none"}
 ```
 
-Rules:
-- Top stories: 3–5 items, highest score first. Skip empty theme sections.
+Rules (both formats):
+- Top stories: 3–5 items, highest score first.
+- Themes: every theme in step 4 gets its own section, in that order, with at least one item that is not already in Top stories. If the window has nothing for a theme, backfill it with the most recent qualifying item from up to 14 days before the start date, and name the backfilled items in the reply. Leave a theme empty only if nothing qualifies in that span, and say so in the reply.
 - Papers: 3 at most. Forum posts: 2 at most.
 - Paraphrase everything. Quote at most one short phrase per source, and only when the exact wording matters.
 - Be factual and neutral. Report claims as claims ("METR reports..."), not as settled fact.
